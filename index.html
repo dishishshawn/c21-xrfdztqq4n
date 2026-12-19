@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>a letter for you</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Fredoka:wght@500&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; min-height: 100%; }
+  body { min-height: 100vh; display: grid; place-items: center; background: #e9c3c9 url(a/pearl.jpg) 0 0 / 360px; font-family: Fredoka, system-ui, sans-serif; color: #8a4a62; }
+  form { position: relative; width: min(86vw, 340px); background: #fffaf6; padding: 44px 26px 24px; border-radius: 4px; box-shadow: inset 0 0 0 9px #fffaf6, inset 0 0 0 10px #e6b3bb, inset 0 0 0 13px #fffaf6, inset 0 0 0 14px #e6b3bb, 0 14px 30px -12px rgba(122, 64, 79, .45); transform: rotate(-1.2deg); text-align: center; }
+  form::before { content: ""; position: absolute; top: -34px; left: 50%; width: 70px; height: 68px; transform: translateX(-50%) rotate(-8deg); background: url(a/seal.png) center / contain no-repeat; filter: drop-shadow(0 3px 3px rgba(122, 64, 79, .4)); }
+  h1 { font-family: Caveat, cursive; font-weight: 700; font-size: 40px; margin: 0 0 16px; }
+  p { margin: 0 0 18px; font-size: 15px; color: #7a6896; }
+  input { box-sizing: border-box; width: 100%; font: inherit; font-size: 17px; padding: 11px 12px; border: 2px solid #ecc3c9; border-radius: 10px; background: #fff; color: inherit; outline: none; }
+  input:focus { border-color: #c0607e; }
+  button { margin-top: 12px; width: 100%; font: inherit; font-size: 17px; padding: 11px; border: 0; border-radius: 10px; background: #d98a9c; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .6; }
+  #msg { min-height: 1.4em; margin: 10px 0 0; font-size: 14px; color: #c0607e; }
+  /* opening: the real sealed envelope, then the real open one with a paper card sliding out */
+  #stage { position: fixed; inset: 0; display: grid; place-items: center; overflow: hidden; pointer-events: none; }
+  #stage[hidden] { display: none; }
+  #sealed, #open { grid-area: 1 / 1; }
+  #sealed { width: min(84vw, 380px); filter: drop-shadow(0 10px 18px rgba(122, 64, 79, .3)); opacity: 0; }
+  #open { position: relative; width: min(72vw, 330px); aspect-ratio: var(--ar); opacity: 0; }
+  #open > * { position: absolute; }
+  #open > img { inset: 0; width: 100%; height: 100%; }
+  #card, #sheet { background: #fffaf6; border-radius: 3px; box-shadow: 0 2px 10px rgba(122, 64, 79, .2); display: flex; justify-content: center; }
+  #card span, #sheet span { font-family: Caveat, cursive; font-weight: 700; color: #8a4a62; margin-top: 18%; font-size: min(9vw, 40px); }
+  #sheet { position: fixed; z-index: 2; }
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>a letter for you</h1>
+  <input id="pw" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="secret words" required>
+  <button id="go">open ♡</button>
+  <div id="msg" role="status"></div>
+</form>
+<div id="stage" hidden aria-hidden="true">
+  <img id="sealed" src="a/env_sealed.png" alt="">
+  <div id="open">
+    <img src="a/env_back.png" alt="">
+    <div id="card"><span>hi baby ♡</span></div>
+    <img src="a/env_pocket.png" alt="">
+  </div>
+</div>
+<script>
+const KEY = 'c21-key';
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+// Pages caches every file for 10 min: meta is never cached, the rest is fetched as ?v=<this publish>
+const meta = fetch('l/meta.json', { cache: 'no-store' }).then(r => r.json());
+const msg = document.getElementById('msg'), go = document.getElementById('go');
+
+// same normalisation as src/lockweb.py: case, spacing and accents typed on a phone shouldn't matter
+const norm = s => s.normalize('NFC').toLowerCase().trim().split(/\s+/).join(' ');
+
+async function derive(pw) {
+  const m = await meta;
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(norm(pw)), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(m.salt), iterations: m.iter, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, true, ['decrypt']);
+}
+
+async function dec(key, i) {
+  const buf = new Uint8Array(await (await fetch(`l/${i}.bin?v=${(await meta).v}`)).arrayBuffer());
+  return crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, key, buf.slice(12));
+}
+
+// decrypt the page and everything it loads; resolves to the HTML to show
+async function build(key) {
+  const m = await meta;
+  const page = new TextDecoder().decode(await dec(key, 0)); // a wrong key throws here
+  const urls = {}, photos = {};
+  m.files.forEach((f, i) => { const ph = f.match(/^photos\/(.+)\.jpg$/); if (ph) photos[ph[1]] = i; });
+  await Promise.all(m.files.slice(1).map(async (f, j) => {
+    if (f.startsWith('photos/')) return; // decrypted by the page as she scrolls
+    const type = f.endsWith('.js') ? 'text/javascript' : f.endsWith('.png') ? 'image/png' : 'image/jpeg';
+    urls[f] = URL.createObjectURL(new Blob([await dec(key, j + 1)], { type }));
+  }));
+  let html = page;
+  for (const [f, u] of Object.entries(urls)) html = html.split(`src="${f}"`).join(`src="${u}"`);
+  const raw = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('raw', key))));
+  html = html.replace('<script', `<script>window.LOCKED=${JSON.stringify({ key: raw, f: photos, v: m.v })}<\/script><script`);
+  // the letter fades in over the paper sheet the animation ends on
+  return html.replace('</head>', '<style>body{animation:c21in .7s ease both}@keyframes c21in{from{opacity:0}}</style></head>');
+}
+
+const env = fetch('a/env.json').then(r => r.json());
+const anim = (el, kf, o) => el.animate(kf, { fill: 'forwards', easing: 'cubic-bezier(.3,.7,.3,1)', ...o }).finished;
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+async function playOpening() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const e = await env, st = document.getElementById('stage');
+  const sealed = document.getElementById('sealed'), open = document.getElementById('open'), card = document.getElementById('card');
+  open.style.setProperty('--ar', `${e.w} / ${e.h}`);
+  const [x0, y0, x1] = e.card;
+  Object.assign(card.style, { left: `${x0 / e.w * 100}%`, top: `${y0 / e.h * 100}%`, width: `${(x1 - x0) / e.w * 100}%`, height: `${(e.h - 8 - y0) / e.h * 100}%` });
+  await Promise.all([...st.querySelectorAll('img')].map(i => i.decode().catch(() => {})));
+  await anim(document.getElementById('f'), [{ opacity: 1 }, { opacity: 0, transform: 'translateY(12px) rotate(-1.2deg)' }], { duration: 300 });
+  document.getElementById('f').style.display = 'none';
+  st.hidden = false;
+  // the sealed envelope drops in and wiggles
+  await anim(sealed, [{ opacity: 0, transform: 'translateY(-30px) scale(.9) rotate(-6deg)' }, { opacity: 1, transform: 'none' }], { duration: 550 });
+  await anim(sealed, [{ transform: 'rotate(0)' }, { transform: 'rotate(-3deg)' }, { transform: 'rotate(3deg)' }, { transform: 'rotate(-2deg)' }, { transform: 'rotate(0)' }], { duration: 650, easing: 'ease-in-out' });
+  await wait(150);
+  // turned over: it comes back open
+  await anim(sealed, [{ transform: 'none', opacity: 1 }, { transform: 'perspective(800px) rotateY(90deg) scale(.95)', opacity: 1 }], { duration: 280, easing: 'ease-in' });
+  sealed.style.opacity = 0;
+  await anim(open, [{ opacity: 1, transform: 'perspective(800px) rotateY(-90deg) translateY(22%) scale(.95)' }, { opacity: 1, transform: 'translateY(22%)' }], { duration: 320, easing: 'ease-out' });
+  await wait(200);
+  // the card slides out of the pocket
+  await Promise.all([
+    anim(card, [{ transform: 'none' }, { transform: 'translateY(-60%)' }], { duration: 1000, easing: 'cubic-bezier(.5,0,.25,1)' }),
+    anim(open, [{ transform: 'translateY(22%)' }, { transform: 'translateY(40%)' }], { duration: 1000, easing: 'cubic-bezier(.5,0,.25,1)' }),
+  ]);
+  await wait(250);
+  // and unfolds to fill the screen
+  const r = card.getBoundingClientRect(), sheet = card.cloneNode(true);
+  sheet.id = 'sheet';
+  Object.assign(sheet.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, transform: 'none' });
+  document.body.append(sheet);
+  card.style.visibility = 'hidden';
+  await Promise.all([
+    anim(sheet, [{ left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, borderRadius: '3px' },
+                 { left: '0px', top: '0px', width: `${innerWidth}px`, height: `${innerHeight}px`, borderRadius: '0px' }], { duration: 700, easing: 'cubic-bezier(.6,0,.2,1)' }),
+    anim(sheet.querySelector('span'), [{ opacity: 1 }, { opacity: 0 }], { duration: 400 }),
+    anim(open, [{ opacity: 1 }, { opacity: 0 }], { duration: 400 }),
+  ]);
+}
+
+// WebGL extras: the pearl background shimmers, and the envelope opens in 3D (falls back to playOpening)
+const fx = import('./a/fx.js').then(m => { m.init(); m.shimmer().catch(() => {}); m.preload(); return m; }).catch(() => null);
+async function playOpening3D() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!document.createElement('canvas').getContext('webgl2')) throw new Error('no WebGL'); // straight to the 2D opening
+  const m = await Promise.race([fx, wait(2500).then(() => null)]);
+  if (!m) throw new Error('no fx');
+  const e = await env, f = document.getElementById('f');
+  await anim(f, [{ opacity: 1 }, { opacity: 0, transform: 'translateY(12px) rotate(-1.2deg)' }], { duration: 300 });
+  f.style.display = 'none';
+  const res = await m.envelope({ env: e });
+  if (!res) throw new Error('no envelope');
+  // the letter unfolds from where the 3D card ended up, as in the 2D version
+  const r = res.rect, sheet = document.createElement('div');
+  sheet.id = 'sheet'; sheet.innerHTML = '<span>hi baby \u2661</span>';
+  Object.assign(sheet.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, zIndex: 4 });
+  document.body.append(sheet);
+  await Promise.all([
+    anim(sheet, [{ left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, borderRadius: '3px' },
+                 { left: '0px', top: '0px', width: `${innerWidth}px`, height: `${innerHeight}px`, borderRadius: '0px' }], { duration: 700, easing: 'cubic-bezier(.6,0,.2,1)' }),
+    anim(sheet.querySelector('span'), [{ opacity: 1 }, { opacity: 0 }], { duration: 400 }),
+    anim(res.canvas, [{ opacity: 1 }, { opacity: 0 }], { duration: 400 }),
+  ]);
+}
+const opening = () => playOpening3D().catch(() => playOpening());
+const show = html => { document.open(); document.write(html); document.close(); };
+// the animation is decoration: if it fails, the letter still opens
+const openWith = async key => { const [html] = await Promise.all([build(key), opening().catch(() => {})]); show(html); };
+
+async function tryStored() {
+  const raw = localStorage.getItem(KEY);
+  if (!raw) return;
+  let key;
+  try {
+    key = await crypto.subtle.importKey('raw', b64(raw), 'AES-GCM', true, ['decrypt']);
+    await dec(key, 0);
+  } catch { localStorage.removeItem(KEY); return; }
+  await openWith(key);
+}
+
+document.getElementById('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  try { DeviceOrientationEvent.requestPermission?.().catch(() => {}); } catch {} // iPhone: tilt for the shimmer, asked on this tap
+  go.disabled = true; msg.textContent = 'opening…';
+  let key;
+  try {
+    key = await derive(document.getElementById('pw').value);
+    await dec(key, 0); // check before keeping it
+  } catch {
+    msg.textContent = 'not quite, try again ♡'; go.disabled = false;
+    return;
+  }
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', key));
+  localStorage.setItem(KEY, btoa(String.fromCharCode(...raw)));
+  msg.textContent = '';
+  await openWith(key);
+});
+tryStored();
+</script>
+</body>
+</html>
